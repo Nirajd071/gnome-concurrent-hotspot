@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Concurrent Hotspot</vendor>
+  <vendor_url>https://github.com/Nirajd071/gnome-concurrent-hotspot</vendor_url>
+  <icon_name>network-wireless-hotspot-symbolic</icon_name>
+
+  <action id="org.gnome.hotspot-helper">
+    <description>Manage concurrent Wi-Fi hotspot</description>
+    <message>Authentication is required to start or stop the concurrent Wi-Fi hotspot</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/hotspot-helper</annotate>
+  </action>
+</policyconfig>

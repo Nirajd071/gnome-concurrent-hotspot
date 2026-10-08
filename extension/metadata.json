@@ -1,0 +1,7 @@
+{
+  "uuid": "concurrent-hotspot@local",
+  "name": "Concurrent Hotspot",
+  "description": "One-tap Quick Settings tile for concurrent Wi-Fi hotspot",
+  "shell-version": ["50", "49", "48", "47", "46", "45"],
+  "version": 5
+}

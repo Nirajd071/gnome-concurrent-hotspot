@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+#
+# hotspot-helper - Start, stop, and inspect concurrent Wi-Fi hotspot
+#
+set -euo pipefail
+
+LC_ALL=C
+export LC_ALL
+
+CONF="${HOTSPOT_CONF:-/etc/hotspot-toggle.conf}"
+CON="hotspot-ap"
+AP_IF="ap0"
+WATCHER="hotspot-channel-watcher.service"
+LOCK_FILE="/run/lock/hotspot-helper.lock"
+
+acquire_lock() {
+    mkdir -p /run/lock 2>/dev/null || true
+    exec 200>"$LOCK_FILE"
+    if ! flock -w 10 200; then
+        echo "Error: Another hotspot-helper operation is currently in progress." >&2
+        exit 1
+    fi
+}
+
+load_config() {
+    if [[ ! -f "$CONF" ]]; then
+        echo "Error: Configuration file $CONF not found. Please create it or run install.sh." >&2
+        exit 1
+    fi
+
+    local conf_owner conf_mode
+    conf_owner=$(stat -c '%u' "$CONF" 2>/dev/null || echo "")
+    conf_mode=$(stat -c '%a' "$CONF" 2>/dev/null || echo "")
+    if [[ "$conf_owner" != "0" || "$conf_mode" != "600" ]]; then
+        echo "Error: $CONF must be root-owned (UID 0) with mode 0600 (current: $conf_owner:$conf_mode)" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC1090
+    . "$CONF"
+
+    SSID="${SSID:-MyHotspot}"
+    PASS="${PASS:-}"
+
+    local ssid_len
+    ssid_len=$(printf '%s' "$SSID" | wc -c)
+    if (( ssid_len < 1 || ssid_len > 32 )); then
+        echo "Error: SSID must be between 1 and 32 bytes (current: $ssid_len bytes)" >&2
+        exit 1
+    fi
+
+    local pass_len=${#PASS}
+    if (( pass_len < 8 || pass_len > 63 )); then
+        echo "Error: Passphrase must be between 8 and 63 characters (current: $pass_len chars)" >&2
+        exit 1
+    fi
+}
+
+get_sta_if() {
+    local sta
+    # First: wifi device connected to an upstream network
+    sta=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | awk -F: -v ap="$AP_IF" '$2 == "wifi" && $1 != ap && $3 == "connected" { print $1; exit }')
+    if [[ -z "$sta" ]]; then
+        # Second: any wifi device that is not the AP interface
+        sta=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: -v ap="$AP_IF" '$2 == "wifi" && $1 != ap { print $1; exit }')
+    fi
+    if [[ -z "$sta" ]]; then
+        # Third: fallback to iw dev
+        sta=$(iw dev 2>/dev/null | awk -v ap="$AP_IF" '$1 == "Interface" && $2 != ap { print $2; exit }')
+    fi
+    printf '%s' "$sta"
+}
+
+check_phy_capability() {
+    local sta="$1"
+    local phy
+    phy=$(iw dev "$sta" info 2>/dev/null | awk '/wiphy/ { print "phy"$2; exit }')
+    if [[ -z "$phy" ]]; then
+        echo "Error: Unable to determine wireless PHY for interface $sta" >&2
+        return 1
+    fi
+
+    local has_concurrent
+    has_concurrent=$(iw phy "$phy" info 2>/dev/null | awk '
+        /valid interface combinations:/ { in_comb=1; next }
+        in_comb && /^[[:space:]]*\*/ {
+            comb=$0
+            getline
+            comb=comb " " $0
+            if (comb ~ /managed/ && comb ~ /AP/) {
+                print "yes"
+                exit 0
+            }
+        }
+        /^[[:space:]]*[A-Z]/ && !/valid interface combinations/ { in_comb=0 }
+    ')
+
+    if [[ "$has_concurrent" != "yes" ]]; then
+        echo "Error: Wireless hardware ($phy) does not support concurrent Station + AP mode." >&2
+        echo "Hardware interface combinations do not permit managed + AP simultaneously." >&2
+        return 1
+    fi
+    return 0
+}
+
+channel_for_freq() {
+    local freq="$1"
+    if [[ -z "$freq" || ! "$freq" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+
+    if (( freq >= 2412 && freq <= 2472 )); then
+        printf 'bg %d\n' "$(((freq - 2407) / 5))"
+    elif (( freq == 2484 )); then
+        printf 'bg 14\n'
+    elif (( freq >= 5000 && freq < 5925 )); then
+        printf 'a %d\n' "$(((freq - 5000) / 5))"
+    elif (( freq >= 5925 && freq <= 7125 )); then
+        echo "Warning: Station connected on 6 GHz frequency ($freq MHz); 6 GHz concurrent AP is not supported." >&2
+        return 2
+    else
+        return 1
+    fi
+}
+
+current_channel() {
+    local sta="$1"
+    local raw_freq freq
+    raw_freq=$(iw dev "$sta" link 2>/dev/null | awk '/freq:/ { sub(/\..*/, "", $2); print $2; exit }')
+    freq="$raw_freq"
+    if [[ -z "$freq" || ! "$freq" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+    channel_for_freq "$freq"
+}
+
+is_hotspot_active() {
+    if nmcli -t -f NAME,STATE con show --active 2>/dev/null | grep -Fxq "$CON:activated"; then
+        return 0
+    fi
+    if nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -Fxq "$AP_IF:connected"; then
+        return 0
+    fi
+    return 1
+}
+
+cleanup_on_failure() {
+    echo "Notice: Start failed; cleaning up partial state..." >&2
+    nmcli con down "$CON" >/dev/null 2>&1 || true
+    if iw dev "$AP_IF" info >/dev/null 2>&1; then
+        iw dev "$AP_IF" del >/dev/null 2>&1 || true
+    fi
+}
+
+start_hotspot() {
+    acquire_lock
+    load_config
+
+    local sta
+    sta=$(get_sta_if)
+    if [[ -z "$sta" ]]; then
+        echo "Error: No Wi-Fi station interface detected." >&2
+        exit 1
+    fi
+
+    check_phy_capability "$sta"
+
+    # Idempotency check: if already active
+    if is_hotspot_active; then
+        echo "Hotspot is already active on interface $AP_IF."
+        return 0
+    fi
+
+    local band chan
+    if read -r band chan < <(current_channel "$sta"); then
+        echo "Detected station on band $band, channel $chan"
+    else
+        band="${BAND:-bg}"
+        chan="${CHANNEL:-6}"
+        echo "Wi-Fi station is not connected; starting standalone hotspot on band $band channel $chan"
+    fi
+
+    # Create virtual interface if needed
+    if ! ip link show dev "$AP_IF" >/dev/null 2>&1; then
+        echo "Creating virtual interface $AP_IF on $sta..."
+        if ! iw dev "$sta" interface add "$AP_IF" type __ap; then
+            echo "Error: Failed to create virtual interface $AP_IF on $sta" >&2
+            exit 1
+        fi
+    fi
+
+    # Wait for NetworkManager to recognize ap0
+    local recognized=0
+    for _ in $(seq 1 20); do
+        if nmcli -t -f DEVICE device 2>/dev/null | grep -Fxq "$AP_IF"; then
+            recognized=1
+            break
+        fi
+        sleep 0.2
+    done
+
+    if (( recognized == 0 )); then
+        echo "Error: NetworkManager did not recognize $AP_IF within timeout" >&2
+        cleanup_on_failure
+        exit 1
+    fi
+
+    # Configure connection profile
+    echo "Configuring NetworkManager connection $CON..."
+    nmcli con delete "$CON" >/dev/null 2>&1 || true
+
+    if ! nmcli con add type wifi ifname "$AP_IF" con-name "$CON" ssid "$SSID" \
+        mode ap 802-11-wireless.band "$band" 802-11-wireless.channel "$chan" \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn \
+        wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.pmf 1 \
+        wifi-sec.psk "$PASS" ipv4.method shared connection.autoconnect no >/dev/null; then
+        echo "Error: Failed to create NetworkManager connection $CON" >&2
+        cleanup_on_failure
+        exit 1
+    fi
+
+    echo "Activating hotspot connection $CON..."
+    if ! nmcli con up "$CON" >/dev/null; then
+        echo "Error: Failed to activate hotspot connection $CON" >&2
+        cleanup_on_failure
+        exit 1
+    fi
+
+    # Start watcher service if present
+    if systemctl list-unit-files "$WATCHER" 2>/dev/null | grep -q "$WATCHER"; then
+        systemctl start "$WATCHER" 2>/dev/null || true
+    fi
+
+    echo "Hotspot started successfully on $AP_IF (SSID: $SSID, Band: $band, Channel: $chan)."
+}
+
+stop_hotspot() {
+    acquire_lock
+
+    # Stop watcher service if running
+    if systemctl is-active "$WATCHER" >/dev/null 2>&1; then
+        systemctl stop "$WATCHER" 2>/dev/null || true
+    fi
+
+    # Deactivate connection if active
+    if nmcli con show --active 2>/dev/null | grep -Fxq "$CON"; then
+        echo "Deactivating connection $CON..."
+        nmcli con down "$CON" >/dev/null 2>&1 || true
+    fi
+
+    # Delete connection profile
+    nmcli con delete "$CON" >/dev/null 2>&1 || true
+
+    # Delete virtual interface
+    if iw dev "$AP_IF" info >/dev/null 2>&1; then
+        echo "Deleting virtual interface $AP_IF..."
+        iw dev "$AP_IF" del >/dev/null 2>&1 || true
+    fi
+
+    echo "Hotspot stopped cleanly."
+}
+
+status_hotspot() {
+    if is_hotspot_active; then
+        local ssid band chan clients live_chan ip_addr
+        ssid=$(nmcli -g 802-11-wireless.ssid con show "$CON" 2>/dev/null || echo "Hotspot")
+        band=$(nmcli -g 802-11-wireless.band con show "$CON" 2>/dev/null || echo "unknown")
+        chan=$(nmcli -g 802-11-wireless.channel con show "$CON" 2>/dev/null || echo "unknown")
+        live_chan=$(iw dev "$AP_IF" info 2>/dev/null | awk '/channel / { print $2; exit }' || true)
+        if [[ -n "$live_chan" ]]; then
+            chan="$live_chan"
+        fi
+        clients=$(iw dev "$AP_IF" station dump 2>/dev/null | grep -c '^Station ' || true)
+        ip_addr=$(ip -4 addr show dev "$AP_IF" 2>/dev/null | awk '/inet / { sub(/\/.*/, "", $2); print $2; exit }' || echo "unknown")
+
+        echo "Status: active"
+        echo "Interface: $AP_IF"
+        echo "SSID: $ssid"
+        echo "Band: $band"
+        echo "Channel: $chan"
+        echo "IP: $ip_addr"
+        echo "Connected clients: $clients"
+        return 0
+    else
+        echo "Status: inactive"
+        return 3
+    fi
+}
+
+case "${1:-}" in
+    start)
+        start_hotspot
+        ;;
+    stop)
+        stop_hotspot
+        ;;
+    status)
+        status_hotspot
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|status}" >&2
+        exit 2
+        ;;
+esac

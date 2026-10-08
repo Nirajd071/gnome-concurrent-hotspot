@@ -1,0 +1,11 @@
+Package: gnome-shell-extension-concurrent-hotspot
+Version: 1.0.0
+Section: gnome
+Priority: optional
+Architecture: all
+Depends: gnome-shell (>= 45), network-manager, iw, iproute2, policykit-1 | polkitd
+Maintainer: Niraj <nirajd071@email.com>
+Homepage: https://github.com/Nirajd071/gnome-concurrent-hotspot
+Description: Concurrent Wi-Fi Hotspot for GNOME Shell
+ Provides a dedicated one-tap Quick Settings tile for concurrent Wi-Fi hotspot
+ on systems with hardware supporting simultaneous managed and AP modes on a single radio.

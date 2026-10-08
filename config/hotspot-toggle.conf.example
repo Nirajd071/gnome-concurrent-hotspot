@@ -1,0 +1,23 @@
+# /etc/hotspot-toggle.conf
+# Configuration file for GNOME Concurrent Hotspot
+#
+# IMPORTANT SECURITY REQUIREMENT:
+# This file contains your Wi-Fi pre-shared key. It must be owned by root
+# with restrictive permissions (0600):
+#   sudo chown root:root /etc/hotspot-toggle.conf
+#   sudo chmod 0600 /etc/hotspot-toggle.conf
+
+# Hotspot SSID (Network Name)
+# Length: 1 to 32 characters
+SSID="MyHotspot"
+
+# Hotspot WPA2 Passphrase
+# Length: 8 to 63 characters
+PASS="ChangeMe12345"
+
+# Fallback Wi-Fi band when station (wlan0) is not connected
+# 'bg' for 2.4 GHz, 'a' for 5 GHz
+BAND="bg"
+
+# Fallback Wi-Fi channel when station (wlan0) is not connected
+CHANNEL="6"
