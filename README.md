@@ -4,6 +4,7 @@
 
 ### **One-Tap GNOME Quick Settings Tile for Simultaneous Wi-Fi Station &amp; Virtual AP (`ap0`) Mode on Single-Radio Linux Systems**
 
+[![Case Study](https://img.shields.io/badge/Portfolio-Case%20Study-10B981?style=for-the-badge&logo=githubpages&logoColor=white)](https://nirajd071.github.io/projects/gnome-concurrent-hotspot/)
 [![GNOME Shell 45–50](https://img.shields.io/badge/GNOME%20Shell-45%E2%80%9350-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](extension/metadata.json)
 [![UUID](https://img.shields.io/badge/Extension-concurrent--hotspot%40local-0F766E?style=for-the-badge)](extension/metadata.json)
 [![NetworkManager + iw](https://img.shields.io/badge/Backend-NetworkManager%20%2B%20mac80211-111827?style=for-the-badge&logo=linux&logoColor=white)](bin/hotspot-helper)
